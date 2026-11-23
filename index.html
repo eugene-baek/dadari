@@ -2714,10 +2714,12 @@
       if (d) return mk('debt', TAB_LABELS.debt, d.id);
       const dl = debt.log.find((x) => x.txP === t.id || x.txI === t.id);
       if (dl) return mk('debt', TAB_LABELS.debt, dl.did);
-      const sl = side.log.find((x) => x.txId === t.id);
+      const sl = side.log.find((x) => x.txId === t.id || x.expTxId === t.id);
       if (sl) return mk('side', TAB_LABELS.side, sl.id);
       const al = salary.log.find((x) => x.txId === t.id);
       if (al) return mk('salary', TAB_LABELS.salary, al.id);
+      const be = biz.entries.find((x) => x.txId === t.id);   // 나는 CEO 매출·비용
+      if (be) return mk('biz', TAB_LABELS.biz, '');
       const vl = savings.log.find((x) => x.txId === t.id);
       if (vl) return mk('savings', TAB_LABELS.savings, vl.sid);
       if (t.recurId) {
@@ -6388,6 +6390,14 @@
     el('biz-body').innerHTML = html;
   }
 
+  // 나는 CEO 매출·비용 기록을 가계부 수입·지출로 하나 만든다(기록의 `txId`로 이어 둔다; 저장은 부른 쪽에서). 매출은 수입 "사업 매출"(입금한 날), 비용은 지출 "사업 비용".
+  const bizLedMemo = (e) => `${bizShopName(e.bid) || '사업'} · ${e.name || (e.kind === 'sale' ? '매출' : '비용')}`;
+  function bizToLedger(e) {
+    const sale = e.kind === 'sale', type = sale ? 'income' : 'expense', cat = sale ? '사업 매출' : '사업 비용';
+    if (!categories[type].includes(cat)) { categories[type].push(cat); saveJson(CAT_KEY, categories); renderCategoryOptions(); }
+    e.txId = newId();
+    transactions.push({ id: e.txId, type, date: sale ? (e.paidDate || e.date) : e.date, category: cat, amount: e.amount, memo: bizLedMemo(e) });
+  }
   function openBizSheet(entry, kind) {
     const val = (x) => attr(x == null ? '' : String(x));
     const k = entry ? entry.kind : kind || 'sale';
@@ -6400,6 +6410,15 @@
     const dl = (kk) => names(kk).map((n) => `<option value="${attr(n)}">`).join('');
     const defBid = entry ? entry.bid : bizSel !== 'all' ? bizSel : biz.shops[0].id;
     const defDate = entry ? entry.date : (ymKey(bizView) === todayStr().slice(0, 7) ? todayStr() : ymKey(bizView) + '-01');
+    // 매출·비용을 가계부(수입·지출)로도 기록할지: 처음엔 꺼져 있고(체크해야 기록), 마지막에 고른 선택을 구분(매출/비용)마다 이 기기가 기억한다. 이미 이어진 기록(또는 입금 대기 중인 매출)은 켜져 있다.
+    const ledLinked = !!(entry && entry.txId && transactions.some((t) => t.id === entry.txId));
+    const ledPending = !!(entry && entry.toLedger && !entry.txId);
+    const ledLastBy = { sale: false, cost: false };
+    try { ['sale', 'cost'].forEach((kk) => { ledLastBy[kk] = localStorage.getItem('dadari_biz_toledger_' + kk + '_v1') === '1'; }); } catch (e) { /* 기억을 못 읽어도 꺼진 채로 */ }
+    const ledLabel = { sale: '가계부에도 수입(사업 매출)로 기록', cost: '가계부에도 지출(사업 비용)로 기록' };
+    const ledHint = (kk) => (ledLinked ? '✓ 가계부에도 기록돼 있어요. 고치면 가계부도 같이 바뀌고, 체크를 끄면 가계부 기록이 지워져요.' : kk === 'sale'
+      ? '체크하면 저장할 때 가계부 수입(분류 “사업 매출”)으로 자동 기록돼요. 입금 대기 중인 매출은 입금을 확인한 날 기록돼요. 이미 가계부에 직접 적었다면 체크하지 마세요(같은 돈이 두 번 잡혀요). 매출 전체가 개인 수입 합계에 들어가요.'
+      : '체크하면 저장할 때 가계부 지출(분류 “사업 비용”)로 자동 기록돼요. 이미 가계부에 직접 적었다면 체크하지 마세요(같은 돈이 두 번 잡혀요). 개인 지출 합계에도 들어가요.');
     openSheet(`<form>
       <h3>${entry ? '내역 수정' : k === 'sale' ? '매출 입력' : k === 'cost' ? '비용 입력' : k === 'invest' ? '투자금 입력' : '투자금 회수 입력'}</h3>
       ${biz.shops.length > 1 ? `<label>사업</label><select name="bid">${biz.shops.map((s) => `<option value="${attr(s.id)}"${s.id === defBid ? ' selected' : ''}>${esc(s.name)}</option>`).join('')}</select>` : ''}
@@ -6411,6 +6430,10 @@
       <datalist id="biz-names">${dl(k)}</datalist>
       <label>금액 (원)</label><input name="amount" type="number" min="1" inputmode="numeric" required value="${val(entry && entry.amount)}">
       <div id="biz-paid-wrap"${k === 'sale' ? '' : ' hidden'}>${paidFieldHtml(entry && isDue(entry), '외상·정산 대기')}</div>
+      <div id="biz-led-wrap"${k === 'cost' || k === 'sale' ? '' : ' hidden'}>
+        <label class="check"><input type="checkbox" name="toLedger"${ledLinked || ledPending || (!entry && ledLastBy[k]) ? ' checked' : ''}> <span id="biz-led-label">${ledLabel[k] || ledLabel.cost}</span></label>
+        <p class="goal-hint" id="biz-led-hint" style="margin:2px 0 0">${ledHint(k)}</p>
+      </div>
       <label>메모 (선택)</label><input name="memo" maxlength="80" placeholder="예: 10월 1주차 정산" value="${val(entry && entry.memo)}">
       <p class="goal-hint" id="biz-hint">${hint[k]}</p>
       <div class="sheet-actions"><button type="button" data-cancel>취소</button>${entry ? '<button type="button" data-delete>삭제</button>' : ''}<button type="submit">저장</button></div>
@@ -6423,7 +6446,22 @@
       const rec = { bid, date, kind: kd, name: String(fd.get('name')).trim(), amount, memo: String(fd.get('memo')).trim() };
       const unpaid = kd === 'sale' && String(fd.get('paid')) === '0', wasDue = !!(entry && isDue(entry));
       if (unpaid) { rec.paid = false; rec.paidDate = ''; } else { rec.paid = true; rec.paidDate = wasDue ? todayStr() : (entry && entry.paidDate) || ''; }
-      if (entry) Object.assign(entry, rec); else biz.entries.push({ id: newId(), ...rec });
+      const e = entry ? Object.assign(entry, rec) : (() => { const n = { id: newId(), ...rec }; biz.entries.push(n); return n; })();
+      // 매출·비용 + "가계부에도 기록" 체크: 매출은 가계부 수입(분류 "사업 매출"), 비용은 지출(분류 "사업 비용")을 만들고 `txId`로 이어 수정·삭제가 같이 간다.
+      // 입금 대기 중인 매출은 지금 만들지 않고(`toLedger`로 기억) 입금을 확인한 날 만든다. 체크를 끄거나 매출·비용이 아니게 바꾸면 이어진 가계부 기록을 거둔다. 투자금은 가계부와 이어지지 않는다.
+      const ledKind = kd === 'cost' || kd === 'sale';
+      const toLedger = ledKind && fd.get('toLedger') === 'on';
+      if (ledKind) { try { localStorage.setItem('dadari_biz_toledger_' + kd + '_v1', toLedger ? '1' : '0'); } catch (err) { /* 기억을 못 해도 저장은 계속 */ } }
+      const wantType = kd === 'sale' ? 'income' : 'expense';
+      let touched = false, tx = e.txId ? transactions.find((t) => t.id === e.txId) : null;
+      if (e.txId && (!toLedger || !tx || tx.type !== wantType)) { dropTx(e.txId); delete e.txId; tx = null; touched = true; }
+      e.toLedger = false;
+      if (toLedger) {
+        if (kd === 'sale' && e.paid === false) e.toLedger = true;   // 입금 대기: 입금 확인 때 기록
+        else if (tx) { tx.date = kd === 'sale' ? (e.paidDate || date) : date; tx.amount = amount; tx.memo = bizLedMemo(e); touched = true; }
+        else { bizToLedger(e); touched = true; }
+      }
+      if (touched) { save(); renderAll(); }
       saveBiz();
       if (bizSel !== 'all') bizSel = bid;
       bizView = { y: +date.slice(0, 4), m: +date.slice(5, 7) - 1 };
@@ -6439,11 +6477,18 @@
       sheetBody.querySelector('[name=name]').placeholder = namePh[kk];
       sheetBody.querySelector('#biz-hint').textContent = hint[kk];
       sheetBody.querySelector('#biz-paid-wrap').hidden = kk !== 'sale';
+      sheetBody.querySelector('#biz-led-wrap').hidden = !(kk === 'cost' || kk === 'sale');
+      if (kk === 'cost' || kk === 'sale') {
+        sheetBody.querySelector('#biz-led-label').textContent = ledLabel[kk];
+        sheetBody.querySelector('#biz-led-hint').textContent = ledHint(kk);
+        if (!entry) sheetBody.querySelector('[name=toLedger]').checked = ledLastBy[kk];   // 새 기록은 그 구분에서 마지막에 고른 선택을 따른다
+      }
     });
     const del = sheetBody.querySelector('[data-delete]');
     if (del) del.addEventListener('click', () => {
       tomb(entry.id);
       biz.entries = biz.entries.filter((x) => x.id !== entry.id);
+      if (entry.txId) { dropTx(entry.txId); save(); renderAll(); }   // 이어진 가계부 지출도 같이 지운다
       saveBiz();
       closeSheet();
       renderBiz();
@@ -6477,7 +6522,7 @@
       const keep = new Set(next.map((s) => s.id));
       biz.shops.filter((s) => !keep.has(s.id)).forEach((s) => {
         tomb(s.id);
-        biz.entries.filter((e) => e.bid === s.id).forEach((e) => tomb(e.id));
+        biz.entries.filter((e) => e.bid === s.id).forEach((e) => tomb(e.id));   // 가계부에 함께 기록한 수입·지출은 N잡 삭제와 같이 그대로 남긴다
         biz.entries = biz.entries.filter((e) => e.bid !== s.id);
       });
       biz.shops = next;
@@ -6516,7 +6561,12 @@
     const pd = e.target.closest('[data-bizpaid]');
     if (pd) {
       const en = biz.entries.find((x) => x.id === pd.dataset.bizpaid);
-      if (en) openPaidSheet((bizShopName(en.bid) ? bizShopName(en.bid) + ' · ' : '') + (en.name || '매출'), formatWon(en.amount), (d) => { en.paid = true; en.paidDate = d; saveBiz(); renderBiz(); });
+      if (en) openPaidSheet((bizShopName(en.bid) ? bizShopName(en.bid) + ' · ' : '') + (en.name || '매출'), formatWon(en.amount) + (en.toLedger ? ' · 가계부 수입으로도 기록돼요' : ''), (d) => {
+        en.paid = true; en.paidDate = d;
+        if (en.toLedger && !en.txId) { bizToLedger(en); save(); renderAll(); }   // 입금을 확인한 날 가계부 수입을 만든다
+        en.toLedger = false;
+        saveBiz(); renderBiz();
+      });
       return;
     }
     const row = e.target.closest('[data-biz]');
@@ -7970,7 +8020,7 @@
     const del = sheetBody.querySelector('[data-delete]');
     if (del) del.addEventListener('click', () => {
       const logs = side.log.filter((l) => l.jid === j.id);
-      if (!confirm(`“${j.name}”와 기록 ${logs.length}건을 지울까요? (가계부에 함께 기록한 수입은 그대로 남아요)`)) return;
+      if (!confirm(`“${j.name}”와 기록 ${logs.length}건을 지울까요? (가계부에 함께 기록한 수입·지출은 그대로 남아요)`)) return;
       tomb(j.id, ...logs.map((l) => l.id));
       side.log = side.log.filter((l) => l.jid !== j.id);
       side.jobs = side.jobs.filter((x) => x.id !== j.id);
@@ -7993,6 +8043,10 @@
     const val = (x) => attr(x == null ? '' : String(x));
     const sel = l ? l.jid : jid || (sideVisible()[0] || side.jobs[0]).id;
     const defDate = l ? l.date : (ymKey(sideView) === todayStr().slice(0, 7) ? todayStr() : ymKey(sideView) + '-01');
+    // 비용을 가계부 지출로도 기록할지: 처음엔 꺼져 있고(체크해야 기록), 마지막에 고른 선택을 이 기기가 기억한다. 이미 이어진 기록은 켜져 있다.
+    const expLinked = !!(l && l.expTxId && transactions.some((t) => t.id === l.expTxId));
+    let expLast = false;
+    try { expLast = localStorage.getItem('dadari_side_expledger_v1') === '1'; } catch (e) { /* 기억을 못 읽어도 꺼진 채로 */ }
     openSheet(`<form>
       <h3>${l ? '기록 수정' : '수입·비용 기록'}</h3>
       <label>N잡</label><select name="jid">${side.jobs.map((j) => `<option value="${attr(j.id)}"${j.id === sel ? ' selected' : ''}>${esc(j.name)}${people().length > 1 ? ' · ' + esc(whoName(sideWho(j))) : ''}</option>`).join('')}</select>
@@ -8002,6 +8056,10 @@
       ${paidFieldHtml(l && isDue(l), '받을 돈')}
       <p class="goal-hint" id="side-paid-hint" style="margin:2px 0 0" hidden>일한 날 기준으로 수입에 잡히고, 아직 못 받은 돈은 “받을 돈”에 따로 보여요. 입금되면 “입금 확인”을 눌러요.</p>
       <label>비용 (원)</label><input name="expense" type="number" min="0" inputmode="numeric" value="${val(l && l.expense ? l.expense : '')}" placeholder="재료비·수수료·기름값 등">
+      <div id="side-eled-wrap"${l && l.expense > 0 ? '' : ' hidden'}>
+        <label class="check"><input type="checkbox" name="expLedger"${expLinked || (!l && expLast) ? ' checked' : ''}> 비용도 가계부에 지출(N잡 비용)로 기록</label>
+        <p class="goal-hint" style="margin:2px 0 0">${expLinked ? '✓ 비용이 가계부에도 기록돼 있어요. 고치면 가계부도 같이 바뀌고, 체크를 끄면 가계부 기록이 지워져요.' : '체크하면 저장할 때 가계부 지출(분류 “N잡 비용”)로 자동 기록돼요. 이미 가계부에 직접 적었다면 체크하지 마세요(같은 돈이 두 번 잡혀요).'}</p>
+      </div>
       <p class="goal-hint" id="side-calc" hidden style="margin:2px 0 0"></p>
       <label>일한 시간 (선택)</label><input name="hours" type="number" min="0" step="0.5" inputmode="decimal" value="${val(l && l.hours ? l.hours : '')}" placeholder="예: 3.5 (시급 계산에 써요)">
       <label>메모 (선택)</label><input name="memo" maxlength="60" value="${val(l && l.memo)}" placeholder="예: 10월 1주차 정산">
@@ -8017,6 +8075,7 @@
       rec.paid = !unpaid;
       rec.paidDate = unpaid ? '' : wasDue ? todayStr() : (l && l.paidDate) || '';
       rec.toLedger = unpaid && wantLedger;   // 입금 안 됨: 가계부 수입은 입금을 확인할 때 만든다(미리 기억만)
+      let cur = l;
       if (l) {
         Object.assign(l, rec);
         const t = l.txId && transactions.find((x) => x.id === l.txId);
@@ -8027,6 +8086,23 @@
         const log = { id: newId(), ...rec };
         if (!unpaid && wantLedger) { sideToLedger(log, job); save(); renderAll(); }
         side.log.push(log);
+        cur = log;
+      }
+      // 비용 + "비용도 가계부에 지출로 기록" 체크: 가계부 지출(분류 "N잡 비용")을 만들고 `expTxId`로 이어 수정·삭제가 같이 간다. 체크를 끄거나 비용을 지우면 거둔다.
+      const wantExp = expense > 0 && fd.get('expLedger') === 'on';
+      if (expense > 0) { try { localStorage.setItem('dadari_side_expledger_v1', wantExp ? '1' : '0'); } catch (err) { /* 기억을 못 해도 저장은 계속 */ } }
+      const et = cur.expTxId ? transactions.find((x) => x.id === cur.expTxId) : null;
+      if (wantExp) {
+        if (!categories.expense.includes('N잡 비용')) { categories.expense.push('N잡 비용'); saveJson(CAT_KEY, categories); renderCategoryOptions(); }
+        if (et) { et.date = date; et.amount = expense; et.memo = `${job.name} 비용`; }
+        else { cur.expTxId = newId(); transactions.push({ id: cur.expTxId, type: 'expense', date, category: 'N잡 비용', amount: expense, memo: `${job.name} 비용` }); }
+        save();
+        renderAll();
+      } else if (cur.expTxId) {
+        dropTx(cur.expTxId);
+        delete cur.expTxId;
+        save();
+        renderAll();
       }
       saveSide();
       sideView = { y: +date.slice(0, 4), m: +date.slice(5, 7) - 1 };
@@ -8050,6 +8126,8 @@
     [jobSel, qtyEl, hrsEl].forEach((x) => x.addEventListener('input', calc));
     jobSel.addEventListener('change', calc);
     calc();
+    const expEl = sheetBody.querySelector('input[name=expense]'), eledWrap = sheetBody.querySelector('#side-eled-wrap');
+    expEl.addEventListener('input', () => { eledWrap.hidden = !(parseInt(expEl.value, 10) > 0); });   // 비용을 적을 때만 가계부 체크가 나온다
     const paidSel = sheetBody.querySelector('select[name=paid]'), paidHint = sheetBody.querySelector('#side-paid-hint');
     const paidShow = () => { paidHint.hidden = paidSel.value !== '0'; };
     paidSel.addEventListener('change', paidShow);
@@ -8058,7 +8136,12 @@
     if (del) del.addEventListener('click', () => {
       tomb(l.id);
       side.log = side.log.filter((x) => x.id !== l.id);
-      if (l.txId) { tomb(l.txId); transactions = transactions.filter((t) => t.id !== l.txId); save(); renderAll(); }
+      if (l.txId || l.expTxId) {
+        if (l.txId) { tomb(l.txId); transactions = transactions.filter((t) => t.id !== l.txId); }
+        if (l.expTxId) dropTx(l.expTxId);   // 이어진 비용 지출도 같이 지운다
+        save();
+        renderAll();
+      }
       saveSide();
       closeSheet();
       renderSide();
@@ -11181,7 +11264,7 @@
   }
 
   /* ---------- PWA ---------- */
-  const APP_VERSION = 'v200'; // deploy.sh가 sw.js 버전과 함께 올린다
+  const APP_VERSION = 'v201'; // deploy.sh가 sw.js 버전과 함께 올린다
   el('ver').innerHTML = '<span class="slogan">다달이, 매일의 기록이 모여<br><b>더 나은 생활</b>이 됩니다.</span>다달이 (dadari) ' + APP_VERSION + '<span style="display:block;margin-top:4px;letter-spacing:.3px">Made by sizbee</span>';
   // 설치한 앱에는 브라우저 새로고침이 없어서, 서비스 워커를 갱신 확인한 뒤 페이지를 다시 불러온다.
   el('refresh-btn').addEventListener('click', async () => {
