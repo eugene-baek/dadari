@@ -785,6 +785,16 @@
   .list-head label.chk { color: var(--text-muted); font-size: 13px; }
   .fx-sum { font-weight: 400; font-size: 13px; margin-left: 6px; }
   .fx-row { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px solid var(--border); font-size: 14px; }
+  /* 문자 승인 대기(가계부 › 기록): 체크 | 날짜·가맹점(+분류·결제수단) | 금액 */
+  .sms-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border); }
+  .sms-row input[type=checkbox] { width: 22px; height: 22px; flex: none; margin: 0; }
+  .sms-row .sms-main { flex: 1; min-width: 0; margin: 0; padding: 0; border: 0; background: none; color: var(--text); text-align: left; font-size: 15px; cursor: pointer; }
+  .sms-row .sms-main small { display: block; margin-top: 2px; color: var(--text-muted); font-size: 13px; }
+  .sms-row .am { flex: none; margin-left: auto; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .sms-row .am.income { color: var(--income); }
+  .sms-row.off .sms-main, .sms-row.off .am { opacity: .5; }
+  .sms-row .sms-warn { color: var(--expense); }
+  #sms-reg:disabled { opacity: .5; }
   .fx-row:first-child { border-top: none; }
   .fx-row span { color: var(--text-muted); min-width: 0; overflow-wrap: anywhere; }   /* 긴 글은 "…"로 자르지 않고 줄을 바꿔 끝까지 보인다 */
   .fx-row span em { font-style: normal; color: var(--text); }
@@ -1821,9 +1831,21 @@
     <div id="week-list"></div>
   </section>
 
+  <section class="card" id="sms-card" data-sub="rec" hidden>
+    <div class="list-head"><h2 class="section-title">📩 승인 대기<span class="fx-sum" id="sms-sum"></span></h2></div>
+    <p class="goal-hint" style="margin:0 0 6px">문자에서 읽어 온 내용이에요. 줄을 눌러 고치고, 체크한 것만 한 번에 가계부에 등록해요.</p>
+    <div id="sms-list"></div>
+    <div class="cards-actions">
+      <button type="button" class="mini-btn" id="sms-all">전체 해제</button>
+      <button type="button" class="mini-btn" id="sms-clear">대기 비우기</button>
+    </div>
+    <button type="button" class="submit-btn" id="sms-reg" style="margin-top:10px">한 번에 등록</button>
+  </section>
+
   <section class="card" data-sub="rec">
     <div class="list-head">
       <h2 class="section-title">새 기록 추가</h2>
+      <button type="button" class="mini-btn" id="sms-paste-btn" style="flex:none;padding:6px 10px;font-size:13px">📩 문자로 기록</button>
       <button type="button" class="mini-btn" id="cat-manage-btn" style="flex:none;padding:6px 10px;font-size:13px">카테고리 관리</button>
     </div>
     <form id="entry-form">
@@ -2114,6 +2136,299 @@
     showToast('기록되었어요');
   });
 
+  /* ---------- 문자(카드 승인·입출금 알림) → 승인 대기 → 수정 → 한 번에 등록 ---------- */
+  // 웹 앱은 문자함을 읽을 수 없다(브라우저·홈 화면 앱에 문자 접근 권한이 없다). 그래서 문자 내용이 들어오는 길은 셋이다:
+  // ① "📩 문자로 기록"에 붙여 넣기 ② 안드로이드 공유 메뉴(manifest `share_target`, 주소 `?text=`) ③ 주소 `?sms=문자내용`(아이폰 단축어 자동화 등).
+  // 읽은 결과는 바로 가계부에 넣지 않고 "승인 대기"(`smsq`)에 모은다 → 사용자가 줄마다 고치고 체크한 것만 한 번에 등록한다.
+  // 문자 원문에는 이름·카드 끝 4자리 같은 개인 정보가 있어서 **원문은 저장하지 않는다**(같은 문자를 두 번 담지 않으려고 해시만 둔다). 승인 대기·해시는 이 기기에만 두고 동기화·백업에서 뺀다. 이 안의 계산은 모두 이 기기 안에서 하고 어디로도 보내지 않는다.
+  const SMSQ_KEY = 'dadari_smsq_v1', SMSDONE_KEY = 'dadari_smsdone_v1';
+  let smsq = (() => { try { const v = JSON.parse(localStorage.getItem(SMSQ_KEY)); return Array.isArray(v) ? v.filter((q) => q && q.id && q.amount > 0) : []; } catch (e) { return []; } })();   // {id,h,type,date,time,amount,memo,category,pay,cancel,off}
+  const saveSmsq = () => {
+    try { localStorage.setItem(SMSQ_KEY, JSON.stringify(smsq)); } catch (e) { showToast('저장 공간이 부족해 저장하지 못했어요'); }
+    try { queueTodo(); } catch (e) { /* 아직 안 만들어진 값 */ }
+  };
+  const smsDoneList = () => { try { const v = JSON.parse(localStorage.getItem(SMSDONE_KEY)); return Array.isArray(v) ? v : []; } catch (e) { return []; } };
+  function smsHash(s) {
+    const t = String(s).replace(/\s+/g, '');
+    let h = 5381;
+    for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0;
+    return (h >>> 0).toString(36) + t.length;
+  }
+  const smsP2 = (n) => String(n).padStart(2, '0');
+  // 여러 문자를 한꺼번에 붙여 넣었을 때 나눈다: [Web발신] 같은 머리말이 있으면 그 기준, 없으면 빈 줄 기준.
+  function splitSms(text) {
+    const t = String(text || '').replace(/\r/g, '');
+    const marker = /\[(?:web|국제|국내)발신\]/gi;
+    const chunks = marker.test(t) ? t.replace(/\[(?:web|국제|국내)발신\]/gi, '\u0001').split('\u0001') : t.split(/\n\s*\n+/);
+    return chunks.map((x) => x.replace(/\s+/g, ' ').trim()).filter((x) => x.length > 5);
+  }
+  const SMS_ISSUERS = ['KB국민', '국민', 'NH농협', '농협', '신한', '삼성', '현대', '롯데', '하나', '우리', 'BC', '비씨', '카카오뱅크', '카카오', '토스뱅크', '토스', '케이뱅크', 'IBK', '기업', '씨티', 'SC제일', '새마을', '수협', '신협', '우체국', 'iM'];
+  const smsIssuerKeys = (tok) => {
+    const k = tok.toLowerCase();
+    if (/^(kb국민|국민)$/.test(k)) return ['국민', 'kb'];
+    if (/^(nh농협|농협)$/.test(k)) return ['농협', 'nh'];
+    if (/^(bc|비씨)$/.test(k)) return ['bc', '비씨'];
+    if (/^(ibk|기업)$/.test(k)) return ['ibk', '기업'];
+    return [k];
+  };
+  // 가맹점(메모) 후보: 시간 뒤의 글을 우선하고, 이름·금액·날짜·"승인" 같은 아는 말을 뺀 나머지를 쓴다. 틀릴 수 있어서 승인 대기에서 고치게 한다.
+  function smsMerchant(text) {
+    const clean = (x) => String(x || '')
+      .replace(/(누적|잔액|한도|잔여|누계)\s*[:：]?\s*[\d,]*\s*원?.*$/, '')
+      .replace(/\[[^\]]*\]/g, ' ')
+      .replace(/\([^)]*\)/g, ' ')
+      .replace(/\S*\*\S*/g, ' ')
+      .replace(/\d{1,3}(?:,\d{3})+\s*원?|\d+\s*원/g, ' ')
+      .replace(/\d{4}[.\-\/]\d{1,2}[.\-\/]\d{1,2}|\d{1,2}\/\d{1,2}|\d{1,2}월\s*\d{1,2}일|\d{1,2}:\d{2}(?::\d{2})?/g, ' ')
+      .replace(/(^|\s)\d{4}(?=\s|$)/g, ' ')
+      .replace(/승인취소|결제취소|승인|취소|결제|출금|입금|이체|일시불|할부\s*\d*\s*개월?|해외|사용|님|체크|신용|국내|카드|은행|본인|거래|고객/g, ' ')
+      .replace(/\s+/g, ' ').trim();
+    const tm = text.match(/\d{1,2}:\d{2}(?::\d{2})?\s*(.*)$/);
+    let m = clean(tm ? tm[1] : '');
+    if (!m) m = clean(text);
+    return m.replace(new RegExp('^(' + SMS_ISSUERS.join('|') + ')\\s*', 'i'), '').slice(0, 30).trim();
+  }
+  // 가맹점 이름으로 분류를 짐작한다(내 카테고리에 있는 이름만 쓴다). 틀리면 승인 대기에서 고친다.
+  const SMS_CAT_HINTS = [
+    ['교통', /택시|카카오t|버스|지하철|티머니|교통|코레일|\bktx\b|\bsrt\b|고속|주유|sk에너지|gs칼텍스|s-oil|현대오일|하이패스|주차|톨게이트/i],
+    ['통신', /통신|\bskt\b|\bkt\b|lg유플|u\+|알뜰|휴대폰/i],
+    ['의료/건강', /병원|의원|약국|치과|한의원|클리닉|안과|피부과|의료/],
+    ['식비', /카페|커피|스타벅스|이디야|투썸|메가|컴포즈|빽다방|맥도날드|버거|롯데리아|\bkfc\b|맘스터치|서브웨이|치킨|피자|배달|배민|요기요|쿠팡이츠|식당|김밥|분식|마트|이마트|홈플러스|롯데마트|하나로|편의점|\bcu\b|gs25|세븐일레븐|베이커리|파리바게|뚜레쥬르|빵|고기|국밥|한식|중식|일식|주점|호프|술/i],
+    ['쇼핑', /쿠팡|11번가|g마켓|옥션|무신사|올리브영|다이소|아울렛|백화점|쇼핑|이케아|컬리|오늘의집|알리|테무/i],
+    ['여가/문화', /\bcgv\b|메가박스|롯데시네마|영화|넷플릭스|왓챠|티빙|유튜브|멜론|노래방|pc방|서점|교보|영풍|yes24|도서|공연|여행|호텔|숙박|야놀자|여기어때/i],
+    ['주거/공과금', /전기|가스|수도|관리비|한전|도시가스|아파트|월세|공과금/]
+  ];
+  function smsCategory(type, memo, text, cancel) {
+    const list = categories[type];
+    const fallback = list.includes('기타') ? '기타' : list[0];
+    const past = memo && transactions.filter((t) => t.type === type && (t.memo || '').trim() === memo && list.includes(t.category)).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+    if (past) return past.category;                       // 전에 같은 메모로 적은 분류를 가장 먼저 따른다(내가 정한 기준)
+    if (type === 'income') {
+      if (cancel) return fallback;
+      const inc = [['급여', /급여|월급|상여/], ['환급/이자', /이자|환급/]].find(([, re]) => re.test(text));
+      return inc && list.includes(inc[0]) ? inc[0] : fallback;
+    }
+    const hit = SMS_CAT_HINTS.find(([name, re]) => list.includes(name) && re.test(memo || text));
+    return hit ? hit[0] : fallback;
+  }
+  // 문자 한 통 → 승인 대기 항목. 카드 승인·입출금 문자가 아니거나 금액을 못 찾으면 null.
+  function parseSmsOne(text) {
+    if (!/승인|결제|출금|입금|취소|사용|이체|체크|카드/.test(text)) return null;
+    let amount = 0, m;
+    const re = /(\d{1,3}(?:,\d{3})+|\d+)\s*원/g;
+    while ((m = re.exec(text))) {
+      const before = text.slice(Math.max(0, m.index - 8), m.index);
+      if (/(잔액|누적|한도|잔여|적립|포인트|누계)\s*[:：]?\s*$/.test(before)) continue;   // 잔액·누적은 이번 금액이 아니다
+      amount = +m[1].replace(/,/g, '');
+      break;
+    }
+    if (!amount) { const m2 = text.match(/(?:출금|입금|승인|결제|사용)\s*[:：]?\s*(\d{1,3}(?:,\d{3})+)/); if (m2) amount = +m2[1].replace(/,/g, ''); }
+    if (!(amount > 0)) return null;
+    const cancel = /(승인|결제)?\s*취소|환불/.test(text);
+    const type = cancel || (/입금/.test(text) && !/출금|승인|결제|사용/.test(text)) ? 'income' : 'expense';
+    // 날짜·시간
+    const now = new Date(), today = todayStr();
+    let date = today, time = '', dm = text.match(/(\d{4})[.\-\/](\d{1,2})[.\-\/](\d{1,2})/);
+    if (dm) date = `${dm[1]}-${smsP2(dm[2])}-${smsP2(dm[3])}`;
+    else {
+      dm = text.match(/(?:^|[^\d])(\d{1,2})\/(\d{1,2})(?!\d)/) || text.match(/(\d{1,2})월\s*(\d{1,2})일/);   // (뒤돌아보기 정규식은 옛 사파리에서 앱 전체가 멈추므로 쓰지 않는다)
+      if (dm && +dm[1] >= 1 && +dm[1] <= 12 && +dm[2] >= 1 && +dm[2] <= 31) {
+        let y = now.getFullYear();
+        if (`${y}-${smsP2(dm[1])}-${smsP2(dm[2])}` > today) y -= 1;   // 1월에 온 12월 문자처럼 미래 날짜가 되면 작년이다
+        date = `${y}-${smsP2(dm[1])}-${smsP2(dm[2])}`;
+      }
+    }
+    const tm = text.match(/(\d{1,2}):(\d{2})/);
+    if (tm && +tm[1] < 24) time = `${smsP2(tm[1])}:${tm[2]}`;
+    const merchant = smsMerchant(text);
+    const memo = ((cancel ? '[취소] ' : '') + merchant).slice(0, 40).trim();
+    // 결제수단: 문자에 나온 카드사·끝 4자리와 내가 등록한 카드를 맞춰 본다
+    let pay = 'card';
+    if (type === 'expense') {
+      const head = text.slice(0, 25).toLowerCase();
+      const issuer = [...SMS_ISSUERS].sort((a, b) => b.length - a.length).find((k) => head.includes(k.toLowerCase())) || '';
+      const l4 = (text.match(/\((\d{4})\)/) || text.match(/(?:^|\s)(\d{4})(?=\s)/) || [])[1] || '';
+      const norm = (x) => String(x || '').replace(/\s+/g, '').toLowerCase();
+      let best = null, score = 0;
+      cards.filter((c) => !isPrepaid(c)).forEach((c) => {
+        const n = norm(c.name);
+        let s = 0;
+        if (issuer && smsIssuerKeys(issuer).some((k) => k.length >= 2 && n.includes(k))) s += 2;
+        if (l4 && n.includes(l4)) s += 3;
+        if (s > score) { best = c; score = s; }
+      });
+      if (best) pay = best.id;
+      else {
+        const pc = matchPrepaid(merchant);
+        if (pc) pay = pc.id;
+        else if (/출금|이체/.test(text) && !/카드/.test(text)) pay = 'transfer';
+        else {
+          const past = merchant && transactions.filter((t) => t.type === 'expense' && (t.memo || '').trim() === merchant && t.cardId && cardById(t.cardId)).sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+          if (past) pay = past.cardId;
+        }
+      }
+    }
+    return { type, date, time, amount, memo, category: smsCategory(type, memo.replace(/^\[취소\]\s*/, ''), text, cancel), pay, cancel };
+  }
+  const smsSameTx = (q) => transactions.some((t) => t.type === q.type && t.date === q.date && t.amount === q.amount);
+  // 문자 내용(여러 통 가능)을 읽어 승인 대기에 담는다. 이미 담았거나 등록한 문자는 건너뛴다.
+  function addSmsText(text) {
+    const done = smsDoneList();
+    const r = { added: 0, skipped: 0, bad: 0 };
+    splitSms(text).forEach((msg) => {
+      const h = smsHash(msg);
+      if (smsq.some((q) => q.h === h) || done.includes(h)) { r.skipped++; return; }
+      const p = parseSmsOne(msg);
+      if (!p) { r.bad++; return; }
+      const q = { id: newId(), h, ...p };
+      if (smsSameTx(q)) q.off = true;   // 같은 날 같은 금액이 이미 있으면 처음엔 체크하지 않는다(이중 기록 방지, 사용자가 켤 수 있다)
+      smsq.push(q);
+      r.added++;
+    });
+    saveSmsq();
+    renderSmsQueue();
+    return r;
+  }
+  const smsPayTxt = (q) => (q.type !== 'expense' ? '' : cardById(q.pay) ? cardById(q.pay).name : q.pay === 'transfer' ? '계좌이체' : q.pay === 'cash' ? '현금' : q.pay === 'gift' ? '상품권' : '카드');
+  function renderSmsQueue() {
+    const card = el('sms-card');
+    if (!card) return;
+    card.hidden = !smsq.length;
+    if (!smsq.length) return;
+    const sorted = [...smsq].sort((a, b) => ((a.date + (a.time || '')) < (b.date + (b.time || '')) ? -1 : 1));
+    el('sms-list').innerHTML = sorted.map((q) => {
+      const sub = [q.category, smsPayTxt(q)].filter(Boolean).join(' · ');
+      return `<div class="sms-row${q.off ? ' off' : ''}"><input type="checkbox" data-sq-sel="${attr(q.id)}"${q.off ? '' : ' checked'} aria-label="등록할 항목으로 선택"><button type="button" class="sms-main" data-sq-edit="${attr(q.id)}">${escapeHtml(q.date.slice(5).replace('-', '/') + (q.time ? ' ' + q.time : '') + ' · ' + (q.memo || '(메모 없음)'))}<small>${escapeHtml(sub)}${smsSameTx(q) ? ' <span class="sms-warn">· ⚠ 같은 날 같은 금액이 이미 있어요</span>' : ''}</small></button><b class="am${q.type === 'income' ? ' income' : ''}">${q.type === 'income' ? '+' : '-'}${formatWon(q.amount)}</b></div>`;
+    }).join('');
+    const on = smsq.filter((q) => !q.off);
+    el('sms-sum').textContent = `${smsq.length}건`;
+    const reg = el('sms-reg');
+    reg.textContent = on.length ? `선택한 ${on.length}건 한 번에 등록` : '등록할 항목을 선택해 주세요';
+    reg.disabled = !on.length;
+    el('sms-all').textContent = on.length === smsq.length ? '전체 해제' : '전체 선택';
+  }
+  function registerSms() {
+    const list = smsq.filter((q) => !q.off);
+    if (!list.length) { showToast('등록할 항목을 선택해 주세요'); return; }
+    const dups = list.filter(smsSameTx).length;
+    if (dups && !confirm(`같은 날 같은 금액의 내역이 이미 있는 항목이 ${dups}건 있어요.\n그래도 등록할까요?`)) return;
+    const done = smsDoneList();
+    list.forEach((q) => {
+      const entry = { id: newId(), type: q.type, date: q.date, category: categories[q.type].includes(q.category) ? q.category : (categories[q.type].includes('기타') ? '기타' : categories[q.type][0]), amount: q.amount, memo: q.memo || '' };
+      if (q.type === 'expense') {
+        const pc = cardById(q.pay);
+        if (pc) entry.cardId = pc.id;
+        entry.pay = pc ? payOfCard(pc) : ['card', 'transfer', 'gift'].includes(q.pay) ? q.pay : 'cash';
+      }
+      transactions.push(entry);
+      done.push(q.h);
+    });
+    smsq = smsq.filter((q) => q.off);
+    try { localStorage.setItem(SMSDONE_KEY, JSON.stringify(done.slice(-300))); } catch (e) { /* 기억하지 못해도 등록은 끝났다 */ }
+    const latest = list.map((q) => q.date).sort().pop();
+    save();
+    saveSmsq();
+    viewDate = new Date(+latest.slice(0, 4), +latest.slice(5, 7) - 1, 1);
+    renderAll();
+    showToast(`${list.length}건을 가계부에 등록했어요`);
+  }
+  function openSmsEdit(id) {
+    const q = smsq.find((x) => x.id === id);
+    if (!q) return;
+    const catOpts = (type, cur) => catSort(categories[type].includes(cur) || !cur ? categories[type] : [...categories[type], cur]).map((c) => `<option value="${attr(c)}"${c === cur ? ' selected' : ''}>${escapeHtml(c)}</option>`).join('');
+    const payOpts = '<option value="cash">현금</option><option value="transfer">계좌이체</option><option value="gift">상품권 (종류 등록 안 함)</option><option value="card">카드 (카드 선택 안 함)</option>' + cardGroupsHtml(false);
+    openSheet(`<form>
+      <h3>승인 대기 수정</h3>
+      <label>구분</label><select name="type"><option value="expense"${q.type === 'expense' ? ' selected' : ''}>지출</option><option value="income"${q.type === 'income' ? ' selected' : ''}>수입</option></select>
+      <label>날짜</label><input name="date" type="date" required value="${attr(q.date)}">
+      <label>카테고리</label><select name="category">${catOpts(q.type, q.category)}</select>
+      <div id="sq-pay-wrap"><label>결제수단</label><select name="pay">${payOpts}</select></div>
+      <label>금액 (원)</label><input name="amount" type="number" min="1" inputmode="numeric" required value="${attr(q.amount)}">
+      <label>메모 (선택)</label><input name="memo" maxlength="80" value="${attr(q.memo || '')}">
+      <div class="sheet-actions"><button type="button" data-cancel>취소</button><button type="button" data-delete>삭제</button><button type="submit">저장</button></div>
+    </form>`, (fd) => {
+      const amount = parseFloat(fd.get('amount')), date = String(fd.get('date'));
+      if (!(amount > 0) || !/^\d{4}-\d{2}-\d{2}$/.test(date)) { showToast('날짜와 금액을 확인해 주세요'); return false; }
+      q.type = fd.get('type') === 'income' ? 'income' : 'expense';
+      q.date = date;
+      q.category = String(fd.get('category'));
+      q.amount = amount;
+      q.memo = String(fd.get('memo')).trim();
+      q.pay = q.type === 'expense' ? String(fd.get('pay')) : 'card';
+      saveSmsq();
+      renderSmsQueue();
+      showToast('수정했어요');
+    });
+    const typeSel = sheetBody.querySelector('[name=type]'), catSel = sheetBody.querySelector('[name=category]'), paySel = sheetBody.querySelector('[name=pay]'), payWrap = sheetBody.querySelector('#sq-pay-wrap');
+    paySel.value = [...paySel.options].some((o) => o.value === q.pay) ? q.pay : 'card';
+    const sync = () => { payWrap.hidden = typeSel.value !== 'expense'; };
+    sync();
+    typeSel.addEventListener('change', () => { catSel.innerHTML = catOpts(typeSel.value, ''); sync(); });
+    sheetBody.querySelector('[data-delete]').addEventListener('click', () => {
+      smsq = smsq.filter((x) => x.id !== id);
+      saveSmsq();
+      renderSmsQueue();
+      closeSheet();
+      showToast('대기 목록에서 지웠어요');
+    });
+  }
+  function openSmsPasteSheet() {
+    openSheet(`<form>
+      <h3>📩 문자로 기록</h3>
+      <p class="goal-hint" style="margin:0 0 8px">카드 승인·입출금 문자 내용을 붙여 넣으면 금액·날짜·가맹점을 읽어 <b>승인 대기</b>에 모아요. 바로 가계부에 들어가지 않고, 고친 뒤 한 번에 등록해요. 여러 문자를 한꺼번에 붙여 넣어도 돼요.</p>
+      <label>문자 내용</label>
+      <textarea name="text" rows="7" required placeholder="[Web발신]&#10;OO카드(1234)승인 홍*동 12,300원(일시불) 11/24 12:30 OO커피 누적 123,000원"></textarea>
+      <button type="button" class="mini-btn" id="sms-clip" style="margin-top:6px">📋 복사한 내용 붙여넣기</button>
+      <p class="goal-hint" style="margin:8px 0 0">문자 내용은 이 기기 안에서만 읽고 어디로도 보내지 않아요. 등록하면 문자 원문은 남기지 않아요.</p>
+      <details style="margin-top:8px"><summary style="cursor:pointer;font-size:14px">문자가 오면 자동으로 모으려면</summary>
+        <p class="goal-hint" style="margin:6px 0 0">웹 앱은 문자함을 직접 읽을 수 없어요. 대신 이런 방법이 있어요.<br>· <b>안드로이드</b>: 홈 화면에 설치한 앱이면, 문자 앱의 "공유"에서 다달이를 골라 보내면 바로 승인 대기에 모여요(문자 앱에 공유 메뉴가 있어야 하고, 앱을 다시 설치해야 보일 수 있어요).<br>· <b>아이폰</b>: 단축어 앱의 자동화로 "메시지를 받으면" 문자 내용을 이 앱 주소 뒤 <b>?sms=문자내용</b>에 붙여 여는 방법이 있어요(설정이 필요해요).</p></details>
+      <div class="sheet-actions"><button type="button" data-cancel>취소</button><button type="submit">승인 대기에 담기</button></div>
+    </form>`, (fd) => {
+      const r = addSmsText(String(fd.get('text') || ''));
+      if (!r.added) { showToast(r.skipped ? '이미 담았거나 등록한 문자예요' : '금액을 찾지 못했어요. 카드 승인·입출금 문자를 붙여 넣어 주세요'); return false; }
+      showToast(`${r.added}건을 승인 대기에 담았어요${r.skipped ? ` (이미 있는 ${r.skipped}건 제외)` : ''}${r.bad ? ` · 읽지 못한 ${r.bad}건` : ''}`);
+      setTimeout(() => { const c = el('sms-card'); if (c && !c.hidden) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 250);
+    });
+    sheetBody.querySelector('#sms-clip').addEventListener('click', async () => {
+      try {
+        const t = await navigator.clipboard.readText();
+        if (t) sheetBody.querySelector('[name=text]').value = t; else showToast('복사한 내용이 없어요');
+      } catch (e) { showToast('붙여넣기를 허용하지 않았어요. 입력 칸을 길게 눌러 붙여 넣어 주세요'); }
+    });
+  }
+  // 주소로 들어온 문자(안드로이드 공유 `?text=`, 단축어 `?sms=`)를 승인 대기에 담고 주소에서 지운다(문자 내용이 주소창·기록에 남지 않게).
+  function smsFromUrl() {
+    let p;
+    try { p = new URLSearchParams(location.search); } catch (e) { return; }
+    const raw = p.get('sms') || p.get('text');
+    if (!raw) return;
+    ['sms', 'text', 'title', 'url'].forEach((k) => p.delete(k));
+    try { history.replaceState(null, '', location.pathname + (p.toString() ? '?' + p.toString() : '') + location.hash); } catch (e) { /* 주소를 못 바꿔도 계속 */ }
+    const r = addSmsText(raw);
+    setView('ledger');
+    try { setSubTab('ledger', 'rec'); } catch (e) { /* 소메뉴를 못 맞춰도 계속 */ }
+    showToast(r.added ? `문자 ${r.added}건을 승인 대기에 담았어요` : r.skipped ? '이미 담았거나 등록한 문자예요' : '문자에서 금액을 찾지 못했어요');
+  }
+  el('sms-list').addEventListener('click', (e) => { const b = e.target.closest('[data-sq-edit]'); if (b) openSmsEdit(b.dataset.sqEdit); });
+  el('sms-list').addEventListener('change', (e) => {
+    const cb = e.target.closest('[data-sq-sel]');
+    const q = cb && smsq.find((x) => x.id === cb.dataset.sqSel);
+    if (!q) return;
+    q.off = !cb.checked;
+    saveSmsq();
+    renderSmsQueue();
+  });
+  el('sms-all').addEventListener('click', () => { const allOn = smsq.every((q) => !q.off); smsq.forEach((q) => { q.off = allOn; }); saveSmsq(); renderSmsQueue(); });
+  el('sms-clear').addEventListener('click', () => {
+    if (!smsq.length || !confirm(`승인 대기 ${smsq.length}건을 모두 지울까요?\n(이미 가계부에 등록한 내역은 그대로예요)`)) return;
+    smsq = [];
+    saveSmsq();
+    renderSmsQueue();
+    showToast('대기 목록을 비웠어요');
+  });
+  el('sms-reg').addEventListener('click', registerSms);
+  el('sms-paste-btn').addEventListener('click', openSmsPasteSheet);
+
   el('prev-month').addEventListener('click', () => {
     viewDate.setMonth(viewDate.getMonth() - 1);
     renderAll();
@@ -2288,6 +2603,7 @@
     try { renderPrepaidSummary(); } catch (e) { /* 아직 안 만들어진 값 */ }
     try { renderBudget(); } catch (e) { /* 아직 안 만들어진 값 */ }
     try { renderCompare(); } catch (e) { /* 아직 안 만들어진 값 */ }
+    try { renderSmsQueue(); } catch (e) { /* 아직 안 만들어진 값 */ }
     try { renderMemoSuggest(); } catch (e) { /* 아직 안 만들어진 값 */ }
     renderCards();
     renderFixed(monthTx);
@@ -9502,6 +9818,7 @@
     const add = (dd, text, view, icon, x) => items.push({ dd, text, view, icon, ...x });   // x: { ref, mode, sub, date } — 누르면 그 항목으로 간다
     const within = (date, lo, hi) => { if (!validDate(date)) return null; const dd = diffDays(date, today); return dd >= lo && dd <= hi ? dd : null; };
 
+    if (smsq.length) add(null, `문자에서 읽은 승인 대기 ${smsq.length}건 — 확인하고 등록해 주세요`, 'ledger', '📩', { sub: 'rec' });
     health.visits.forEach((v) => { const dd = within(visitAppt(v), 0, 7); if (dd !== null) add(dd, `${whoName(v.who)} · ${v.hospital} 예약${v.booked && v.time ? ' ' + v.time : ''}`, 'health', '🏥', { ref: v.id, mode: 'visit' }); });
     // 예약일이 지났는데 아직 "진료 완료"로 안 바꾼 예약
     health.visits.filter((v) => v.booked && validDate(v.date) && v.date < today).forEach((v) => add(null, `${whoName(v.who)} · ${v.hospital} 예약일(${mdOf(v.date)})이 지났어요 — 진료 완료로 바꿔 주세요`, 'health', '🏥', { ref: v.id, mode: 'visit' }));
@@ -10864,7 +11181,7 @@
   }
 
   /* ---------- PWA ---------- */
-  const APP_VERSION = 'v198'; // deploy.sh가 sw.js 버전과 함께 올린다
+  const APP_VERSION = 'v199'; // deploy.sh가 sw.js 버전과 함께 올린다
   el('ver').innerHTML = '<span class="slogan">다달이, 매일의 기록이 모여<br><b>더 나은 생활</b>이 됩니다.</span>다달이 (dadari) ' + APP_VERSION + '<span style="display:block;margin-top:4px;letter-spacing:.3px">Made by sizbee</span>';
   // 설치한 앱에는 브라우저 새로고침이 없어서, 서비스 워커를 갱신 확인한 뒤 페이지를 다시 불러온다.
   el('refresh-btn').addEventListener('click', async () => {
@@ -10937,6 +11254,7 @@
   tabsReady = true;
   applyTabOrder();
   renderAlarmOpts();
+  smsFromUrl();   // 안드로이드 공유·단축어로 들어온 문자(주소 ?text= / ?sms=)를 승인 대기에 담는다
   renderTodo();
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') renderTodo(); });
   setInterval(renderTodo, 60000);   // 켜 둔 채 날짜가 바뀌거나 시간이 흘러도 최신으로
