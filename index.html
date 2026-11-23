@@ -7903,6 +7903,7 @@
   const SIDE_STATUS = [['on', '진행 중'], ['pause', '쉬는 중'], ['end', '종료']];
   const sideWho = (j) => j.who || 'me';   // 구성원이 없던 항목은 "나"의 것으로 본다
   let sideSel = 'all';   // N잡 선택('all' 또는 N잡 id): 나는 CEO의 사업 칩처럼 한 N잡만 따로 본다
+  let sidePickIds = [];  // 지금 화면 조건(구성원·상태)에 맞는 N잡 id(수정 버튼이 어느 N잡을 고르게 할지 정하는 데 쓴다)
   let sideSt = 'all';   // 상태 필터. 구성원 필터는 보험·렌탈·저축과 같은 conWho를 쓴다
   let sideView = { y: new Date().getFullYear(), m: new Date().getMonth() };
   const sidePer = { mode: 'month', from: '', to: '' };   // 보는 방식: month 월별 | year 연간 | custom 기간 지정
@@ -7981,9 +7982,11 @@
     // N잡 칩: 구성원·상태 조건에 맞는 N잡을 하나씩 골라 볼 수 있다(두 개 이상일 때)
     const pickable = inWho.filter((j) => sideSt === 'all' || (j.status || 'on') === sideSt);
     if (sideSel !== 'all' && !pickable.some((j) => j.id === sideSel)) sideSel = 'all';
-    el('side-jobs').hidden = pickable.length < 2;
-    el('side-jobs').innerHTML = [['all', '전체 N잡'], ...pickable.map((j) => [j.id, j.name])].map(([k, n]) => `<button type="button" data-sjsel="${attr(k)}" class="${k === sideSel ? 'active' : ''}">${esc(n)}</button>`).join('')
-      + (sideSel !== 'all' ? '<button type="button" data-sjedit style="border-style:dashed">✏️ 이름·수정</button>' : '');
+    sidePickIds = pickable.map((j) => j.id);
+    // N잡이 하나라도 있으면 줄을 보이고 "✏️ 수정"을 늘 둔다(전체 N잡을 보고 있어도 고칠 수 있게: 하나뿐이면 바로, 여럿이면 고를 목록이 뜬다). 칩은 두 개 이상일 때만 보인다.
+    el('side-jobs').hidden = !pickable.length;
+    el('side-jobs').innerHTML = (pickable.length >= 2 ? [['all', '전체 N잡'], ...pickable.map((j) => [j.id, j.name])].map(([k, n]) => `<button type="button" data-sjsel="${attr(k)}" class="${k === sideSel ? 'active' : ''}">${esc(n)}</button>`).join('') : '')
+      + (pickable.length ? `<button type="button" data-sjedit style="border-style:dashed">✏️ ${sideSel !== 'all' || pickable.length === 1 ? '이름·수정' : 'N잡 수정'}</button>` : '');
     drawPeriodBar('side', sidePer, sideView);
     el('side-body').innerHTML = sideHtml();
   }
@@ -8149,6 +8152,22 @@
     });
   }
 
+  // 고칠 N잡 고르기: 전체 N잡을 보고 있을 때 "✏️ N잡 수정"이 연다.
+  function openSidePickSheet() {
+    const list = side.jobs.filter((j) => sidePickIds.includes(j.id)).sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    if (!list.length) { showToast('고칠 N잡이 없어요'); return; }
+    openSheet(`<form>
+      <h3>수정할 N잡 고르기</h3>
+      ${list.map((j) => `<button type="button" class="visit" data-pickjob="${attr(j.id)}"><div class="v1"><span>${esc(j.name)}${people().length > 1 ? ' <small style="color:var(--text-muted)">' + esc(whoName(sideWho(j))) + '</small>' : ''}</span><b>✏️</b></div></button>`).join('')}
+      <div class="sheet-actions"><button type="button" data-cancel>닫기</button></div>
+    </form>`, () => false);
+    sheetBody.querySelectorAll('[data-pickjob]').forEach((b) => b.addEventListener('click', () => {
+      const j = side.jobs.find((x) => x.id === b.dataset.pickjob);
+      closeSheet();
+      if (j) openSideJobSheet(j);
+    }));
+  }
+
   function openSideDetail(j) {
     const logs = side.log.filter((l) => l.jid === j.id).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)), all = sideStats(logs);
     openSheet(`<form>
@@ -8169,7 +8188,12 @@
   wirePeriod('side', () => sidePer, () => sideView, (v) => { sideView = v; }, renderSide);
   el('side-who').addEventListener('click', (e) => { const b = e.target.closest('button[data-cw]'); if (b) { conWho = b.dataset.cw; renderSide(); } });
   el('side-jobs').addEventListener('click', (e) => {
-    if (e.target.closest('[data-sjedit]')) { const j = side.jobs.find((x) => x.id === sideSel); if (j) openSideJobSheet(j); return; }
+    if (e.target.closest('[data-sjedit]')) {
+      const one = sideSel !== 'all' ? sideSel : sidePickIds.length === 1 ? sidePickIds[0] : '';
+      const j = one && side.jobs.find((x) => x.id === one);
+      if (j) openSideJobSheet(j); else openSidePickSheet();   // 전체 N잡을 보고 있고 여럿이면 어느 N잡을 고칠지 먼저 고른다
+      return;
+    }
     const b = e.target.closest('button[data-sjsel]');
     if (b) { sideSel = b.dataset.sjsel; renderSide(); }
   });
@@ -11264,7 +11288,7 @@
   }
 
   /* ---------- PWA ---------- */
-  const APP_VERSION = 'v201'; // deploy.sh가 sw.js 버전과 함께 올린다
+  const APP_VERSION = 'v202'; // deploy.sh가 sw.js 버전과 함께 올린다
   el('ver').innerHTML = '<span class="slogan">다달이, 매일의 기록이 모여<br><b>더 나은 생활</b>이 됩니다.</span>다달이 (dadari) ' + APP_VERSION + '<span style="display:block;margin-top:4px;letter-spacing:.3px">Made by sizbee</span>';
   // 설치한 앱에는 브라우저 새로고침이 없어서, 서비스 워커를 갱신 확인한 뒤 페이지를 다시 불러온다.
   el('refresh-btn').addEventListener('click', async () => {
