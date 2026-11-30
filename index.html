@@ -7847,7 +7847,8 @@
     return out.slice(-cap);
   }
   // 월 평균을 낼 때 쓰는 달 수: 아직 오지 않은 달(올해의 남은 달)은 빼고 센다
-  function elapsedMonths(P) { const t = todayStr(), to = P.to > t ? t : P.to; return P.from > to ? 1 : periodMonths({ from: P.from, to }, 600).length; }
+  // first(선택)를 주면 그 날짜(첫 기록일)부터 센다: 8월에 시작한 일을 1월부터 11개월로 나눠 평균이 낮아 보이는 것을 막는다.
+  function elapsedMonths(P, first) { const t = todayStr(), to = P.to > t ? t : P.to, from = first && first > P.from ? first : P.from; return from > to ? 1 : periodMonths({ from, to }, 600).length; }
   // 요약 아래 한 줄 설명을 항목별(라벨 + 값)로 나눠 읽기 쉽게 보여 준다. parts: [라벨, 값] 또는 문장, 비어 있으면 건너뛴다.
   function periodHint(P, parts) {
     const items = parts.filter(Boolean).map((x) => (Array.isArray(x) ? `<span>${x[0]} <b>${x[1]}</b></span>` : `<span>${x}</span>`)).join('');
@@ -7923,7 +7924,8 @@
     if (!side.jobs.length) return '<div class="empty-msg">등록한 N잡이 없어요<br>아래 “＋ N잡 추가”로 배달·프리랜서·온라인 판매 같은 N잡을 만들고<br>수입·비용·일한 시간을 기록하면 순수익과 시급이 계산돼요</div>';
     if (!jobs.length) return '<div class="empty-msg">이 조건에 맞는 N잡이 없어요<br>위의 구성원·상태 선택을 “전체”로 바꿔 보세요</div>';
     const logs = side.log.filter((l) => ids.has(l.jid));
-    const month = sideStats(logs.filter(inP)), year = sideStats(logs.filter((l) => l.date.startsWith(yr))), mCount = Math.max(1, elapsedMonths(P));
+    const month = sideStats(logs.filter(inP)), year = sideStats(logs.filter((l) => l.date.startsWith(yr)));
+    const firstD = logs.filter(inP).map((l) => l.date).sort()[0] || '', mCount = Math.max(1, elapsedMonths(P, firstD));   // 월 평균은 첫 기록이 있는 달부터 센다(기록이 없던 앞 달로 나누지 않는다)
     const goalSum = jobs.filter((j) => (j.status || 'on') === 'on').reduce((a, j) => a + (+j.goal || 0), 0);
     const pct = goalSum ? Math.round((month.net / goalSum) * 100) : 0;
     const net = (n) => (n < 0 ? '-' : '') + formatWon(Math.abs(n));
@@ -7931,7 +7933,7 @@
       <div class="summary-item income"><div class="lbl">수입</div><div class="val">${formatWon(month.income)}</div></div>
       <div class="summary-item expense"><div class="lbl">비용</div><div class="val">${formatWon(month.expense)}</div></div>
       <div class="summary-item balance"><div class="lbl">순수익</div><div class="val" style="${month.net < 0 ? 'color:var(--expense)' : ''}">${net(month.net)}</div></div></div>
-      ${periodHint(P, [month.hours > 0 ? ['일한 시간', hoursTxt(month.hours)] : '', month.hours > 0 ? ['시급', wageTxt(month.net, month.hours)] : '', month.due > 0 ? ['아직 입금 안 된 수입', formatWon(month.due)] : '', P.kind === 'month' ? ['올해 순수익', net(year.net)] : ['월 평균 순수익', net(Math.round(month.net / mCount)) + ' (' + mCount + '개월)']])}`;
+      ${periodHint(P, [month.hours > 0 ? ['일한 시간', hoursTxt(month.hours)] : '', month.hours > 0 ? ['시급', wageTxt(month.net, month.hours)] : '', month.due > 0 ? ['아직 입금 안 된 수입', formatWon(month.due)] : '', ...(P.kind === 'month' ? [['올해 수입', formatWon(year.income)], year.expense > 0 ? ['올해 비용', formatWon(year.expense)] : '', ['올해 순수익', net(year.net)]] : [['월 평균 순수익', net(Math.round(month.net / mCount)) + (firstD && firstD > P.from ? ` (${+firstD.slice(5, 7)}월부터 ${mCount}개월)` : ` (${mCount}개월)`)]])])}`;
     html += dueBoxHtml(logs.filter((l) => l.income > 0 && isDue(l)), (l) => +l.income || 0, (l) => { const j = side.jobs.find((x) => x.id === l.jid); return (j ? j.name : '') + (l.memo ? ' · ' + l.memo : ''); }, 'data-sidepaid', '받을 돈(입금 안 된 수입)');
     const unlinked = logs.filter((l) => l.income > 0 && !l.txId && !isDue(l));
     if (unlinked.length) html += `<div class="ins-sum" style="margin-top:12px">가계부에 아직 없는 N잡 수입 <b>${unlinked.length}건 · ${formatWon(unlinked.reduce((a, l) => a + l.income, 0))}</b><br><button type="button" class="mini-btn" data-sidesync style="margin-top:6px;width:100%">가계부에 모두 수입으로 기록</button></div>`;
@@ -11288,7 +11290,7 @@
   }
 
   /* ---------- PWA ---------- */
-  const APP_VERSION = 'v202'; // deploy.sh가 sw.js 버전과 함께 올린다
+  const APP_VERSION = 'v203'; // deploy.sh가 sw.js 버전과 함께 올린다
   el('ver').innerHTML = '<span class="slogan">다달이, 매일의 기록이 모여<br><b>더 나은 생활</b>이 됩니다.</span>다달이 (dadari) ' + APP_VERSION + '<span style="display:block;margin-top:4px;letter-spacing:.3px">Made by sizbee</span>';
   // 설치한 앱에는 브라우저 새로고침이 없어서, 서비스 워커를 갱신 확인한 뒤 페이지를 다시 불러온다.
   el('refresh-btn').addEventListener('click', async () => {
