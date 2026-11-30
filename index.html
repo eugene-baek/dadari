@@ -6306,9 +6306,10 @@
       + biz.shops.map((s) => `<button type="button" data-bsel="${attr(s.id)}" class="${bizSel === s.id ? 'active' : ''}">${esc(s.name)}</button>`).join('')
       + '<button type="button" data-bsel="+">＋ 사업</button>';
     drawPeriodBar('biz', bizPer, bizView);
-    const ym = ymKey(bizView), P = periodOf(bizPer, bizView), inP = (e) => e.date >= P.from && e.date <= P.to, mCount = Math.max(1, elapsedMonths(P));
+    const ym = ymKey(bizView), P = periodOf(bizPer, bizView), inP = (e) => e.date >= P.from && e.date <= P.to;
     const pool = bizSelEntries(), target = bizSelTarget();
     const list = pool.filter(inP);
+    const firstD = list.filter((e) => e.kind === 'sale').map((e) => e.date).sort()[0] || '', mCount = Math.max(1, elapsedMonths(P, firstD));   // 월 평균은 첫 매출이 있는 달부터 센다
     const sales = bizSum(list, 'sale'), costs = bizSum(list, 'cost'), profit = sales - costs;
     const prevD = new Date(bizView.y, bizView.m - 1, 1), prevYm = ymKey({ y: prevD.getFullYear(), m: prevD.getMonth() });
     const prevList = P.kind === 'month' ? pool.filter((e) => e.date.startsWith(prevYm)) : P.kind === 'year' ? pool.filter((e) => e.date.startsWith(String(bizView.y - 1))) : [];   // 월별=전월, 연간=전년과 비교(기간 지정은 비교 없음)
@@ -6319,7 +6320,7 @@
       <div class="summary-item income"><div class="lbl">매출</div><div class="val">${formatWon(sales)}</div></div>
       <div class="summary-item expense"><div class="lbl">비용</div><div class="val">${formatWon(costs)}</div></div>
       <div class="summary-item balance"><div class="lbl">순이익</div><div class="val" style="${profit < 0 ? 'color:var(--expense)' : ''}">${profit < 0 ? '-' : ''}${formatWon(Math.abs(profit))}</div></div></div>
-      ${periodHint(P, sales ? [['마진', pct(profit, sales) + '%'], ['비용률', pct(costs, sales) + '%'], P.kind !== 'month' ? ['월 평균 매출', formatWon(Math.round(sales / mCount)) + ' (' + mCount + '개월)'] : '', diff !== null ? [(P.kind === 'year' ? '전년' : '전월') + ' 매출 대비', (diff >= 0 ? '+' : '') + diff + '%'] : '', bizDue(list) ? ['아직 입금 안 된 매출', formatWon(bizDue(list))] : ''] : ['아직 이 기간 매출이 없어요'])}`;
+      ${periodHint(P, sales ? [['마진', pct(profit, sales) + '%'], ['비용률', pct(costs, sales) + '%'], P.kind !== 'month' ? ['월 평균 매출', formatWon(Math.round(sales / mCount)) + (firstD && firstD > P.from ? ` (${+firstD.slice(5, 7)}월부터 ${mCount}개월)` : ` (${mCount}개월)`)] : '', diff !== null ? [(P.kind === 'year' ? '전년' : '전월') + ' 매출 대비', (diff >= 0 ? '+' : '') + diff + '%'] : '', bizDue(list) ? ['아직 입금 안 된 매출', formatWon(bizDue(list))] : ''] : ['아직 이 기간 매출이 없어요'])}`;
     html += dueBoxHtml(bizDueList(pool), (e) => e.amount, (e) => (multi && bizSel === 'all' ? bizShopName(e.bid) + ' · ' : '') + (e.name || '매출'), 'data-bizpaid', '받을 돈(입금 안 된 매출)');
 
     if (target > 0 && P.kind === 'month') {
@@ -8262,7 +8263,8 @@
     const jobs = salVisible(), ids = new Set(jobs.map((j) => j.id));
     if (!jobs.length) return '<div class="empty-msg">이 조건에 맞는 직장이 없어요<br>위의 구성원·상태 선택을 “전체”로 바꿔 보세요</div>';
     const logs = salary.log.filter((l) => ids.has(l.jid));
-    const mo = salSum(logs.filter(inP)), yo = salSum(logs.filter((l) => l.date.startsWith(yr))), mCount = Math.max(1, elapsedMonths(P));
+    const mo = salSum(logs.filter(inP)), yo = salSum(logs.filter((l) => l.date.startsWith(yr)));
+    const firstD = logs.filter(inP).map((l) => l.date).sort()[0] || '', mCount = Math.max(1, elapsedMonths(P, firstD));   // 월 평균은 첫 급여 기록이 있는 달부터 센다
     const d12 = new Date(salView.y, salView.m - 11, 1), from12 = monthKey(d12), to12 = ym;
     const last12 = salSum(logs.filter((l) => l.date.slice(0, 7) >= from12 && l.date.slice(0, 7) <= to12));
     const rate = (g, d) => (g ? Math.round((d / g) * 1000) / 10 : 0);
@@ -8271,7 +8273,7 @@
       <div class="summary-item balance"><div class="lbl">세전 총급여</div><div class="val">${formatWon(mo.gross)}</div></div>
       <div class="summary-item expense"><div class="lbl">공제</div><div class="val">${formatWon(mo.deduct)}</div></div>
       <div class="summary-item income"><div class="lbl">실수령</div><div class="val">${formatWon(mo.net)}</div></div></div>
-      ${periodHint(P, [mo.gross ? ['공제율', rate(mo.gross, mo.deduct) + '%'] : '', ...(P.kind === 'month' ? [['올해 실수령', formatWon(yo.net) + (monthsWithPay ? ' (월 평균 ' + formatWon(Math.round(yo.net / monthsWithPay)) + ')' : '')], ['올해 세전 총급여', formatWon(yo.gross)], ...(yo.taxfree ? [['올해 비과세', formatWon(yo.taxfree)], ['올해 신고 소득(과세 총급여)', formatWon(yo.gross - yo.taxfree)]] : []), ['최근 12개월 세전 합계(연봉 환산)', formatWon(last12.gross)]] : [['월 평균 실수령', formatWon(Math.round(mo.net / mCount)) + ' (' + mCount + '개월)']])])}`;
+      ${periodHint(P, [mo.gross ? ['공제율', rate(mo.gross, mo.deduct) + '%'] : '', ...(P.kind === 'month' ? [['올해 실수령', formatWon(yo.net) + (monthsWithPay ? ' (월 평균 ' + formatWon(Math.round(yo.net / monthsWithPay)) + ')' : '')], ['올해 세전 총급여', formatWon(yo.gross)], ...(yo.taxfree ? [['올해 비과세', formatWon(yo.taxfree)], ['올해 신고 소득(과세 총급여)', formatWon(yo.gross - yo.taxfree)]] : []), ['최근 12개월 세전 합계(연봉 환산)', formatWon(last12.gross)]] : [['월 평균 실수령', formatWon(Math.round(mo.net / mCount)) + (firstD && firstD > P.from ? ` (${+firstD.slice(5, 7)}월부터 ${mCount}개월)` : ` (${mCount}개월)`)]])])}`;
 
     const months = P.kind === 'month' ? (() => { const o = []; for (let i = 5; i >= 0; i--) { const d = new Date(salView.y, salView.m - i, 1); o.push({ y: d.getFullYear(), m: d.getMonth() + 1, ym: monthKey(d) }); } return o; })() : periodMonths(P, 24);
     months.forEach((x) => Object.assign(x, salSum(logs.filter((l) => l.date.startsWith(x.ym)))));
@@ -11290,7 +11292,7 @@
   }
 
   /* ---------- PWA ---------- */
-  const APP_VERSION = 'v203'; // deploy.sh가 sw.js 버전과 함께 올린다
+  const APP_VERSION = 'v204'; // deploy.sh가 sw.js 버전과 함께 올린다
   el('ver').innerHTML = '<span class="slogan">다달이, 매일의 기록이 모여<br><b>더 나은 생활</b>이 됩니다.</span>다달이 (dadari) ' + APP_VERSION + '<span style="display:block;margin-top:4px;letter-spacing:.3px">Made by sizbee</span>';
   // 설치한 앱에는 브라우저 새로고침이 없어서, 서비스 워커를 갱신 확인한 뒤 페이지를 다시 불러온다.
   el('refresh-btn').addEventListener('click', async () => {
